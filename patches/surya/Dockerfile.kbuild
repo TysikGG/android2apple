@@ -1,0 +1,11 @@
+FROM arm64v8/ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates build-essential make bc bison flex libssl-dev libelf-dev \
+    zlib1g-dev python3 cpio lz4 xz-utils git kmod rsync device-tree-compiler \
+    clang lld llvm gcc binutils && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    clang-19 lld-19 llvm-19 || true && \
+    apt-get clean && rm -rf /var/lib/apt/lists/*
+WORKDIR /src

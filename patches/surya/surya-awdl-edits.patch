@@ -1,0 +1,156 @@
+diff --git a/drivers/staging/qcacld-3.0/components/target_if/p2p/src/target_if_p2p.c b/drivers/staging/qcacld-3.0/components/target_if/p2p/src/target_if_p2p.c
+index df39148aa..8c93eb2be 100644
+--- a/drivers/staging/qcacld-3.0/components/target_if/p2p/src/target_if_p2p.c
++++ b/drivers/staging/qcacld-3.0/components/target_if/p2p/src/target_if_p2p.c
+@@ -25,6 +25,7 @@
+ #include "target_if.h"
+ #include "target_if_p2p.h"
+ #include "init_deinit_lmac.h"
++#include "wlan_awdl_api.h"
+ 
+ static inline struct wlan_lmac_if_p2p_rx_ops *
+ target_if_psoc_get_p2p_rx_ops(struct wlan_objmgr_psoc *psoc)
+@@ -401,6 +402,8 @@ static int target_p2p_mac_rx_filter_event_handler(ol_scn_t scn, uint8_t *data,
+ 	}
+ 	target_if_debug("vdev_id %d status %d", event_info.vdev_id,
+ 			event_info.status);
++	if (awdl_rx_filter_reply(psoc, event_info.vdev_id, event_info.status))
++		return 0;
+ 	p2p_rx_ops = target_if_psoc_get_p2p_rx_ops(psoc);
+ 	if (p2p_rx_ops && p2p_rx_ops->add_mac_addr_filter_evt_handler)
+ 		status = p2p_rx_ops->add_mac_addr_filter_evt_handler(
+diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
+index 627ea453d..8b50e3a8b 100644
+--- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
++++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_main.c
+@@ -4858,10 +4858,17 @@ static const struct net_device_ops wlan_drv_ops = {
+ };
+ 
+ #ifdef FEATURE_MONITOR_MODE_SUPPORT
+-/* Monitor mode net_device_ops, doesnot Tx and most of operations. */
++static netdev_tx_t hdd_awdl_mon_xmit(struct sk_buff *skb,
++				     struct net_device *dev);
++static int hdd_awdl_mon_set_mac(struct net_device *dev, void *addr);
++static void hdd_awdl_on_driver_exit(struct hdd_context *hdd_ctx);
++
++/* Monitor mode net_device_ops with concurrent AWDL radiotap TX bridge. */
+ static const struct net_device_ops wlan_mon_drv_ops = {
+ 	.ndo_open = hdd_mon_open,
+ 	.ndo_stop = hdd_stop,
++	.ndo_start_xmit = hdd_awdl_mon_xmit,
++	.ndo_set_mac_address = hdd_awdl_mon_set_mac,
+ 	.ndo_get_stats = hdd_get_stats,
+ };
+ 
+@@ -8816,6 +8823,9 @@ void hdd_wlan_exit(struct hdd_context *hdd_ctx)
+ 
+ 	hdd_enter();
+ 
++#ifdef FEATURE_MONITOR_MODE_SUPPORT
++	hdd_awdl_on_driver_exit(hdd_ctx);
++#endif
+ 	hdd_debugfs_ini_config_deinit(hdd_ctx);
+ 	hdd_debugfs_mws_coex_info_deinit(hdd_ctx);
+ 	hdd_psoc_idle_timer_stop(hdd_ctx);
+@@ -18181,3 +18191,7 @@ static const struct kernel_param_ops timer_multiplier_ops = {
+ 
+ module_param_cb(timer_multiplier, &timer_multiplier_ops, NULL, 0644);
+ 
++#ifdef FEATURE_MONITOR_MODE_SUPPORT
++#include "wlan_hdd_awdl.h"
++#endif
++
+diff --git a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_nan_datapath.c b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_nan_datapath.c
+index 6bea10ccb..90a075d97 100644
+--- a/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_nan_datapath.c
++++ b/drivers/staging/qcacld-3.0/core/hdd/src/wlan_hdd_nan_datapath.c
+@@ -1007,3 +1007,55 @@ void hdd_ndp_peer_departed_handler(uint8_t vdev_id, uint16_t sta_id,
+ 			hdd_indicate_active_ndp_cnt(hdd_ctx->psoc, vdev_id, 0);
+ 	}
+ }
++
++#include "wlan_awdl_api.h"
++
++int hdd_awdl_ndi_create(struct hdd_context *hdd_ctx, const char *iface_name,
++			const uint8_t *mac_addr, uint8_t op_channel,
++			struct hdd_adapter **out_adapter)
++{
++	struct hdd_adapter *adapter;
++	uint8_t mac_copy[ETH_ALEN];
++	QDF_STATUS status;
++	int ret;
++
++	if (!hdd_ctx || !iface_name || !mac_addr || !out_adapter)
++		return -EINVAL;
++
++	memcpy(mac_copy, mac_addr, ETH_ALEN);
++	adapter = hdd_open_adapter(hdd_ctx, QDF_NDI_MODE, iface_name,
++				   mac_copy, NET_NAME_UNKNOWN, false);
++	if (!adapter) {
++		hdd_err("AWDL: hdd_open_adapter(QDF_NDI_MODE) failed");
++		return -EINVAL;
++	}
++
++	status = hdd_init_nan_data_mode(adapter);
++	if (QDF_IS_STATUS_ERROR(status)) {
++		hdd_err("AWDL: hdd_init_nan_data_mode failed (%d)", status);
++		hdd_close_adapter(hdd_ctx, adapter, false);
++		return -EFAULT;
++	}
++
++	ret = hdd_ndi_start_bss(adapter, op_channel);
++	if (ret) {
++		hdd_err("AWDL: hdd_ndi_start_bss failed (%d)", ret);
++		hdd_close_ndi(adapter);
++		return ret;
++	}
++
++	msleep(200);
++	*out_adapter = adapter;
++	return 0;
++}
++
++int hdd_awdl_ndi_destroy(struct hdd_context *hdd_ctx,
++			 struct hdd_adapter *adapter)
++{
++	if (!hdd_ctx || !adapter)
++		return 0;
++	hdd_stop_adapter(hdd_ctx, adapter);
++	hdd_deinit_adapter(hdd_ctx, adapter, true);
++	hdd_close_adapter(hdd_ctx, adapter, false);
++	return 0;
++}
+diff --git a/drivers/staging/qcacld-3.0/core/wma/src/wma_data.c b/drivers/staging/qcacld-3.0/core/wma/src/wma_data.c
+index 21e94a15a..34484e4c7 100644
+--- a/drivers/staging/qcacld-3.0/core/wma/src/wma_data.c
++++ b/drivers/staging/qcacld-3.0/core/wma/src/wma_data.c
+@@ -3274,3 +3274,6 @@ bool wma_is_roam_in_progress(uint32_t vdev_id)
+ 
+ 	return wma->interfaces[vdev_id].roaming_in_progress;
+ }
++
++#include "wlan_awdl_api.h"
++#include "wma_awdl_bridge.h"
+diff --git a/drivers/staging/qcacld-3.0/core/wma/src/wma_mgmt.c b/drivers/staging/qcacld-3.0/core/wma/src/wma_mgmt.c
+index ab23421d5..c0dd2a194 100644
+--- a/drivers/staging/qcacld-3.0/core/wma/src/wma_mgmt.c
++++ b/drivers/staging/qcacld-3.0/core/wma/src/wma_mgmt.c
+@@ -58,6 +58,7 @@
+ #include "cdp_txrx_flow_ctrl_legacy.h"
+ #include <cdp_txrx_peer_ops.h>
+ #include <cdp_txrx_pmf.h>
++#include "wlan_awdl_api.h"
+ #include <cdp_txrx_cfg.h>
+ #include <cdp_txrx_cmn.h>
+ #include <cdp_txrx_misc.h>
+@@ -3630,6 +3631,10 @@ static int wma_mgmt_rx_process(void *handle, uint8_t *data,
+ 	mgmt_rx_params->pdev_id = 0;
+ 	mgmt_rx_params->rx_params = NULL;
+ 
++	wma_awdl_rx_mgmt(bufp, mgmt_rx_params->buf_len,
++			 (uint16_t)mgmt_rx_params->chan_freq,
++			 mgmt_rx_params->rssi);
++
+ 	/*
+ 	 * Allocate the memory for this rx packet, add extra 100 bytes for:-
+ 	 *

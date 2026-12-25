@@ -52,6 +52,8 @@ An Android monorepo for native interoperability between **POCO X3 NFC (`surya` /
 android2apple/
 ├── .github/workflows/ci.yml       # GitHub Actions: privacy scan, unit tests, debug APK builds
 ├── .editorconfig                  # Shared formatting rules
+├── docs/KERNEL_SETUP.md           # Step-by-step safe RAM-boot kernel setup guide (POCO X3 NFC)
+├── patches/surya/                 # Kernel patch, headers, Docker builder, Boot v2 repacker & CLI runner
 ├── gradle/libs.versions.toml      # Centralized version catalog (AGP 8.7.3, Kotlin 2.0.21, Compose BOM, JUnit 4)
 ├── local.properties.example       # Template for local Android SDK configuration
 ├── core/
@@ -214,7 +216,8 @@ gradle --no-daemon \
 
 ### External on-device requirements for `app-airdrop`
 - Root access (`su`).
-- Patched kernel exposing `/sys/module/wlan/parameters/awdl_*`.
+- Patched kernel booted **strictly in RAM** via `fastboot boot` exposing `/sys/module/wlan/parameters/awdl_*`.
+  See **[`docs/KERNEL_SETUP.md`](docs/KERNEL_SETUP.md)** and **[`patches/surya/`](patches/surya/)** for the complete, safe step-by-step setup guide, kernel patch, Docker build script, Boot v2 repacker, and CLI runner.
 - `/data/local/tmp/owly` executable.
 
 ---
