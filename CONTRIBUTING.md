@@ -66,7 +66,6 @@ gradle --no-daemon \
 - Privacy scan passes with zero leaked identifiers or paths.
 - Documentation is updated if behavior, setup steps, or requirements changed.
 
-## Code of Conduct & License
+## License
 
-- Please be respectful and constructive — see [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
-- By contributing, you agree that your contributions are licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)** (see [LICENSE](LICENSE)).
+By contributing, you agree that your contributions are licensed under the **GNU General Public License v3.0 or later (GPL-3.0-or-later)** (see [LICENSE](LICENSE)).
