@@ -4,6 +4,8 @@ An Android monorepo for native interoperability between **POCO X3 NFC (`surya` /
 
 > **Testing status & hardware coupling:** All tests were performed exclusively on a rooted **POCO X3 NFC (`surya`, `M2007J20CG`, Qualcomm `WCN3990`, Android 15, `SELinux: Enforcing`)**, and the project is currently tightly coupled to its architecture (kernel `qcacld-3.0` interface, `WCN3990` radio quirks, and QTI Bluetooth HAL). We warmly welcome contributors who would like to help abstract and adapt it for other Android devices and Wi-Fi/BT chipsets!
 
+> **Required first step:** Before using `app-airdrop`, you **must patch and boot your phone's kernel first** (strictly **in RAM** via `fastboot boot` — do **not** flash `/boot`). Installing the APK alone on a stock kernel will not enable AWDL/AirDrop. Follow the safe step-by-step guide in **[`docs/KERNEL_SETUP.md`](docs/KERNEL_SETUP.md)** using the patchset in **[`patches/surya/`](patches/surya/)**.
+
 ---
 
 ## Table of Contents
