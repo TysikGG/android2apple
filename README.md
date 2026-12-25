@@ -4,12 +4,13 @@ An Android monorepo for native interoperability between **POCO X3 NFC (`surya` /
 
 > **Testing status & hardware coupling:** All tests were performed exclusively on a rooted **POCO X3 NFC (`surya`, `M2007J20CG`, Qualcomm `WCN3990`, Android 15, `SELinux: Enforcing`)**, and the project is currently tightly coupled to its architecture (kernel `qcacld-3.0` interface, `WCN3990` radio quirks, and QTI Bluetooth HAL). We warmly welcome contributors who would like to help abstract and adapt it for other Android devices and Wi-Fi/BT chipsets!
 
-> **Required first step:** Before using `app-airdrop`, you **must patch and boot your phone's kernel first** (strictly **in RAM** via `fastboot boot` — do **not** flash `/boot`). Installing the APK alone on a stock kernel will not enable AWDL/AirDrop. Follow the safe step-by-step guide in **[`docs/KERNEL_SETUP.md`](docs/KERNEL_SETUP.md)** using the patchset in **[`patches/surya/`](patches/surya/)**.
+> **Required first step:** Before using `app-airdrop`, you **must patch and boot your phone's kernel first** (strictly **in RAM** via `fastboot boot` — do **not** flash `/boot`). Installing the APK alone on a stock kernel will not enable AWDL/AirDrop. Follow the **[Complete Setup Guide](#complete-setup-guide-poco-x3-nfc)** below using the patchset in **[`patches/surya/`](patches/surya/)**.
 
 ---
 
 ## Table of Contents
 
+- [Complete Setup Guide (POCO X3 NFC)](#complete-setup-guide-poco-x3-nfc)
 - [Features](#features)
 - [Architecture](#architecture)
 - [How It Works](#how-it-works)
@@ -20,11 +21,148 @@ An Android monorepo for native interoperability between **POCO X3 NFC (`surya` /
   - [5. Cross-Process Radio Coordination (`RadioLock`)](#5-cross-process-radio-coordination-radiolock)
 - [Problems Encountered & How We Solved Them](#problems-encountered--how-we-solved-them)
 - [Benchmarks (POCO X3 NFC, 2.4 GHz Ch 6)](#benchmarks-poco-x3-nfc-24-ghz-ch-6)
-- [Safety Invariants](#safety-invariants)
 - [Build & Test](#build--test)
 - [CI (GitHub Actions)](#ci-github-actions)
 - [Known Limitations & Roadmap](#known-limitations--roadmap)
 - [Credits & License](#credits--license)
+
+---
+
+## Complete Setup Guide (POCO X3 NFC)
+
+> **Anti-brick safety rules — read before running any command:**
+> 1. **NEVER run `fastboot flash boot`**, `fastboot flash dtbo`, `fastboot flash vbmeta`, or `fastboot -w`. Always boot test kernels **strictly in RAM** with `fastboot boot <out_boot.img>`. Holding the **Power button for ~10 seconds** always reboots back into your untouched stock kernel.
+> 2. **Always back up your OWN device's `stock_boot.img` and `/proc/config.gz`.** Never use someone else's `boot.img`.
+> 3. **Verify your `boot.img` format** with `repack_boot_v2.py --verify`. Only Android Boot Image **v2** with **4096-byte** pages is supported — if verification fails, stop.
+> 4. **Keep `SELinux` in `Enforcing` mode.**
+> 5. **Confirm your device is `surya`** (`POCO X3 NFC`, `M2007J20CG`, `WCN3990`). Never boot a `surya` kernel on another phone.
+
+### What is in this repo vs. what you provide
+
+- **Included in this repo:** Android apps (`app-airdrop`, `app-proximity`), `core/*`, sanitized `hci_probe`, kernel diff + headers + Docker builder + Boot v2 repacker + CLI runner under [`patches/surya/`](patches/surya/).
+- **External (you obtain/build locally):**
+  1. Clean OEM `surya` kernel source git repo (`kernel-surya/` containing `Makefile` and `drivers/staging/qcacld-3.0/`).
+  2. Your own phone's `stock_boot.img` and `/proc/config.gz` (dumped in Step 1).
+  3. Compiled ARM64 `owly` binary (built from [`t4t5/omdrop-owl`](https://github.com/t4t5/omdrop-owl)) placed at `/data/local/tmp/owly` on the phone.
+
+### Prerequisites
+
+- Unlocked bootloader + root access (e.g., Magisk) on **POCO X3 NFC (`surya`)**
+- `adb` and `fastboot` (Android Platform-Tools) on your computer
+- **Docker** (builds the Linux kernel on a **case-sensitive** ext4 volume — required on macOS/Windows)
+
+### Files in `patches/surya/`
+
+| File | Purpose |
+| :--- | :--- |
+| `surya-awdl-edits.patch` | Minimal diff against `qcacld-3.0` (5 files: `target_if_p2p.c`, `wlan_hdd_main.c`, `wlan_hdd_nan_datapath.c`, `wma_data.c`, `wma_mgmt.c`) |
+| `headers/wlan_awdl_api.h` | Cross-TU prototypes |
+| `headers/wlan_hdd_awdl.h` | Sysfs controls (`awdl_enable`, `awdl_freq`, `awdl_mac`, `awdl_status`), `awdlndi0` lifecycle, and `netif_carrier_on` re-arm fix |
+| `headers/wma_awdl_bridge.h` | Raw 802.11 TX bridge, WMI RX MAC filter (HW ACK), PHY/MIMO overrides, and multi-MSDU A-MSDU aggregation |
+| `Dockerfile.kbuild` | Ubuntu 24.04 ARM64 builder image (`clang-19` / `lld-19` with fallback to distro `clang` / `lld`) |
+| `build_surya_kernel.sh` | Idempotent Docker kernel build producing `out/Image.gz` |
+| `repack_boot_v2.py` | Byte-exact Boot Image v2 kernel swapper preserving your stock ramdisk, Magisk, and DTB |
+| `airdrop_run.sh` | Safe CLI runner on the phone (`Ctrl-C` cleanly restores stock Wi-Fi) |
+
+### Step 1 — Back up your stock `config.gz` and `boot.img`
+
+```bash
+export SURYA_WORKDIR="$HOME/surya-awdl-work"
+mkdir -p "$SURYA_WORKDIR/stock" "$SURYA_WORKDIR/out"
+
+# Confirm device codename BEFORE doing anything else
+adb shell getprop ro.product.device
+# MUST print: surya
+
+# Dump running kernel config
+adb shell 'su -c "cat /proc/config.gz"' > "$SURYA_WORKDIR/stock/config.gz"
+
+# Back up your active boot partition
+BOOT_DEV=$(adb shell 'su -c "readlink -f /dev/block/by-name/boot$(getprop ro.boot.slot_suffix)"' | tr -d '\r')
+echo "Boot partition: $BOOT_DEV"
+adb shell "su -c 'cat $BOOT_DEV'" > "$SURYA_WORKDIR/stock/stock_boot.img"
+ls -lh "$SURYA_WORKDIR/stock/stock_boot.img" "$SURYA_WORKDIR/stock/config.gz"
+```
+
+Keep a second copy of `stock_boot.img` somewhere safe.
+
+### Step 2 — Verify `stock_boot.img` layout
+
+```bash
+python3 patches/surya/repack_boot_v2.py --verify "$SURYA_WORKDIR/stock/stock_boot.img"
+```
+
+Confirm the output shows `hdr_match_except_id=True` and `exact_match=True`. If it reports an unsupported `header_version` or `page_size`, stop.
+
+### Step 3 — Build the patched `Image.gz` in Docker
+
+Place your clean OEM `surya` kernel git repo at `$SURYA_WORKDIR/kernel-surya`, then run:
+
+```bash
+./patches/surya/build_surya_kernel.sh
+```
+
+This builds `surya-kbuild:24.04` (if missing), seeds `kernel-surya` into a case-sensitive Docker volume (`surya-ksrc`), applies `surya-awdl-edits.patch` + the 3 headers, imports your `stock/config.gz`, and outputs `$SURYA_WORKDIR/out/Image.gz`.
+
+### Step 4 — Repack the RAM-bootable image
+
+```bash
+python3 patches/surya/repack_boot_v2.py \
+  "$SURYA_WORKDIR/stock/stock_boot.img" \
+  "$SURYA_WORKDIR/out/Image.gz" \
+  "$SURYA_WORKDIR/out/boot_awdl_test.img"
+```
+
+This preserves your stock **ramdisk (including Magisk)**, **recovery DTBO**, and **DTB**.
+
+### Step 5 — Boot strictly in RAM (`fastboot boot`)
+
+```bash
+adb reboot bootloader
+fastboot boot "$SURYA_WORKDIR/out/boot_awdl_test.img"
+```
+
+Wait ~30–60 seconds, then verify:
+
+```bash
+adb shell 'su -c "cat /sys/module/wlan/parameters/awdl_status"'
+# Expected: enabled=0 ndi_vdev=-1 freq=2437 mac=... tx_acc=0 ...
+adb shell getenforce
+# Expected: Enforcing
+```
+
+If boot fails for any reason, hold **Power for ~10 seconds** to reboot straight back into your untouched stock kernel.
+
+### Step 6 — Install `owly` and the APKs
+
+1. Push your compiled ARM64 `owly` binary to `/data/local/tmp/owly` and run `adb shell 'su -c "chmod 755 /data/local/tmp/owly"'`.
+2. Build or download the APKs and install:
+   ```bash
+   adb install -r app-airdrop/build/outputs/apk/debug/app-airdrop-debug.apk
+   adb install -r app-proximity/build/outputs/apk/debug/app-proximity-debug.apk
+   ```
+3. Grant **Magisk root** and **Bluetooth / Notifications / Files** permissions when prompted.
+
+### Step 7 — Optional CLI runner (without the app UI)
+
+```bash
+adb push patches/surya/airdrop_run.sh /data/local/tmp/airdrop_run.sh
+adb shell 'su -c "chmod 755 /data/local/tmp/airdrop_run.sh && /data/local/tmp/airdrop_run.sh 6 POCO-X3-NFC"'
+```
+
+Pressing `Ctrl-C` stops `owly`, sets `awdl_enable=0`, resets `con_mode=0`, and restores stock Wi-Fi.
+
+### Recovery & Uninstall
+
+- **Revert the kernel immediately:** reboot normally (nothing was flashed to `/boot`).
+- **Restore Wi-Fi manually after a killed session:**
+  ```bash
+  adb shell 'su -c "killall owly 2>/dev/null; echo 0 > /sys/module/wlan/parameters/awdl_enable; ip link set wlan0 down; echo 0 > /sys/module/wlan/parameters/con_mode; svc wifi enable"'
+  ```
+- **Clean up on-device files:**
+  ```bash
+  adb shell 'su -c "rm -rf /data/local/tmp/owly /data/local/tmp/awdl /data/local/tmp/airdrop_run.sh /data/local/tmp/hci_probe"'
+  ```
 
 ---
 
@@ -54,7 +192,6 @@ An Android monorepo for native interoperability between **POCO X3 NFC (`surya` /
 android2apple/
 ├── .github/workflows/ci.yml       # GitHub Actions: privacy scan, unit tests, debug APK builds
 ├── .editorconfig                  # Shared formatting rules
-├── docs/KERNEL_SETUP.md           # Step-by-step safe RAM-boot kernel setup guide (POCO X3 NFC)
 ├── patches/surya/                 # Kernel patch, headers, Docker builder, Boot v2 repacker & CLI runner
 ├── gradle/libs.versions.toml      # Centralized version catalog (AGP 8.7.3, Kotlin 2.0.21, Compose BOM, JUnit 4)
 ├── local.properties.example       # Template for local Android SDK configuration
@@ -218,8 +355,7 @@ gradle --no-daemon \
 
 ### External on-device requirements for `app-airdrop`
 - Root access (`su`).
-- Patched kernel booted **strictly in RAM** via `fastboot boot` exposing `/sys/module/wlan/parameters/awdl_*`.
-  See **[`docs/KERNEL_SETUP.md`](docs/KERNEL_SETUP.md)** and **[`patches/surya/`](patches/surya/)** for the complete, safe step-by-step setup guide, kernel patch, Docker build script, Boot v2 repacker, and CLI runner.
+- Patched kernel booted **strictly in RAM** via `fastboot boot` exposing `/sys/module/wlan/parameters/awdl_*` — see **[Complete Setup Guide (POCO X3 NFC)](#complete-setup-guide-poco-x3-nfc)** and **[`patches/surya/`](patches/surya/)**.
 - `/data/local/tmp/owly` executable.
 
 ---
