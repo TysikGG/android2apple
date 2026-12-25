@@ -1,0 +1,31 @@
+name: Device Port Request
+description: Propose support or share findings for another Android device / chipset
+title: "[Device Port]: "
+labels: ["device-port"]
+body:
+  - type: input
+    id: device
+    attributes:
+      label: Device model & codename
+      placeholder: e.g. Vendor Model (codename)
+    validations:
+      required: true
+  - type: input
+    id: chipset
+    attributes:
+      label: SoC & Wi-Fi/BT chipset
+      placeholder: e.g. Qualcomm SMxxxx / WCNxxxx
+    validations:
+      required: true
+  - type: input
+    id: driver
+    attributes:
+      label: Kernel version & Wi-Fi driver
+      placeholder: e.g. 5.10 / qcacld-3.0
+  - type: textarea
+    id: notes
+    attributes:
+      label: Technical findings & available kernel sources
+      description: Link to OEM/Lineage kernel source repo and share any sanitized recon notes.
+    validations:
+      required: true

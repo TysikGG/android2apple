@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, master]
   pull_request:
+    branches: [main, master]
   workflow_dispatch:
 
 permissions:
@@ -46,6 +47,35 @@ jobs:
               raise SystemExit(f"Forbidden strings found in hci_probe: {hits}")
           print(f"hci_probe binary scan passed ({len(data)} bytes).")
           PY
+
+  scripts-and-patches:
+    name: Scripts & Patchset Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate shell scripts syntax
+        run: |
+          set -euo pipefail
+          bash -n patches/surya/build_surya_kernel.sh
+          sh -n patches/surya/airdrop_run.sh
+          echo "Shell syntax checks passed."
+
+      - name: Guard against unsafe flashing commands in scripts
+        run: |
+          set -euo pipefail
+          if grep -rnE 'fastboot[[:space:]]+(flash|-w)' patches/ \
+            | grep -viE '(never|do not|reminder|doc|comment)'; then
+            echo "::error::Unsafe fastboot flash/wipe command found in patches/."
+            exit 1
+          fi
+          echo "Safety guard passed."
+
+      - name: Run Python unit tests for patch tools
+        run: |
+          python3 -m py_compile patches/surya/repack_boot_v2.py
+          python3 -m unittest discover -s patches/surya/tests -v
 
   unit-tests:
     name: Unit Tests
@@ -113,7 +143,7 @@ jobs:
   build-apks:
     name: Build Debug APKs
     runs-on: ubuntu-latest
-    needs: [privacy-check, unit-tests]
+    needs: [privacy-check, scripts-and-patches, unit-tests]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

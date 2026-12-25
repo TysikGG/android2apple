@@ -1,0 +1,42 @@
+name: Bug Report
+description: Report a bug or unexpected behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Boot patched kernel in RAM
+        2. Open AirDrop app
+        3. Tap ...
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device, codename, and Wi-Fi/BT chipset
+      placeholder: e.g. POCO X3 NFC (surya / WCN3990)
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version & root method
+      placeholder: e.g. Android 15, Magisk
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs (optional)
+      description: Remove personal device names, MAC addresses, serials, and paths before posting!
+      render: text
