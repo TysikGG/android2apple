@@ -1,0 +1,46 @@
+# Build outputs
+build/
+**/build/
+out/
+dist/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.jar
+*.aar
+*.so
+*.o
+*.a
+*.dwo
+*.elf
+*.pdb
+*.hprof
+target/
+
+# Gradle & Kotlin caches
+.gradle/
+.kotlin/
+.cxx/
+captures/
+
+# IDE & local config
+*.iml
+.idea/
+local.properties
+.vscode/
+
+# Signing keys & secrets
+*.keystore
+*.jks
+*.p12
+*.pem
+
+# Logs, temp & OS files
+*.log
+*.tmp
+*.bak
+*.orig
+.DS_Store
+Thumbs.db

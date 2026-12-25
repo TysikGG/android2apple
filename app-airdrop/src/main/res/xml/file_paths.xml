@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-path name="download_airdrop" path="Download/AirDrop/" />
+    <external-path name="external_storage" path="." />
+    <cache-path name="shared_cache" path="." />
+</paths>
