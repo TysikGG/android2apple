@@ -37,19 +37,23 @@ An Android monorepo for native interoperability between **POCO X3 NFC (`surya` /
 > 4. **Keep `SELinux` in `Enforcing` mode.**
 > 5. **Confirm your device is `surya`** (`POCO X3 NFC`, `M2007J20CG`, `WCN3990`). Never boot a `surya` kernel on another phone.
 
-### What is in this repo vs. what you provide
+### Step 0 — Download everything you need
 
-- **Included in this repo:** Android apps (`app-airdrop`, `app-proximity`), `core/*`, sanitized `hci_probe`, kernel diff + headers + Docker builder + Boot v2 repacker + CLI runner under [`patches/surya/`](patches/surya/).
-- **External (you obtain/build locally):**
-  1. Clean OEM `surya` kernel source git repo (`kernel-surya/` containing `Makefile` and `drivers/staging/qcacld-3.0/`).
-  2. Your own phone's `stock_boot.img` and `/proc/config.gz` (dumped in Step 1).
-  3. Compiled ARM64 `owly` binary (built from [`t4t5/omdrop-owl`](https://github.com/t4t5/omdrop-owl)) placed at `/data/local/tmp/owly` on the phone.
+This repo contains the Android apps, shared core, sanitized `hci_probe`, and the `surya` kernel patchset/scripts. Everything else is downloaded directly from its official source:
 
-### Prerequisites
+| Item | Required for | Official link |
+| :--- | :--- | :--- |
+| **Magisk** (root) | Root access (`su`) on your unlocked POCO X3 NFC | [github.com/topjohnwu/Magisk](https://github.com/topjohnwu/Magisk) |
+| **Android Platform-Tools** (`adb`, `fastboot`) | Talking to the phone & RAM-booting the kernel | [developer.android.com/tools/releases/platform-tools](https://developer.android.com/tools/releases/platform-tools) |
+| **Docker** | Building the Linux kernel on a case-sensitive ext4 volume | [docs.docker.com/get-docker](https://docs.docker.com/get-docker/) |
+| **`LineageOS/android_kernel_xiaomi_surya`** (`lineage-22.2`) | Clean OEM/Lineage kernel tree to patch | [github.com/LineageOS/android_kernel_xiaomi_surya](https://github.com/LineageOS/android_kernel_xiaomi_surya) |
+| **`t4t5/omdrop-owl`** (`main`) | AWDL / AirDrop userspace binary (`owly`) | [github.com/t4t5/omdrop-owl](https://github.com/t4t5/omdrop-owl) |
+| **Rust (`rustup`)** | Building `owly` for `aarch64` (skip if you already have a binary) | [rustup.rs](https://rustup.rs/) |
+| **Temurin JDK 17** | Building the Android APKs locally (optional — CI builds them too) | [adoptium.net (JDK 17)](https://adoptium.net/temurin/releases/?version=17) |
+| **Android SDK Command-Line Tools** | API 35 SDK for building the APKs locally | [developer.android.com/studio#command-line-tools-only](https://developer.android.com/studio#command-line-tools-only) |
+| **Gradle 8.11.1** | Building the APKs locally | [gradle.org/releases](https://gradle.org/releases/) |
 
-- Unlocked bootloader + root access (e.g., Magisk) on **POCO X3 NFC (`surya`)**
-- `adb` and `fastboot` (Android Platform-Tools) on your computer
-- **Docker** (builds the Linux kernel on a **case-sensitive** ext4 volume — required on macOS/Windows)
+> **Shortcut for APKs:** If you don't want to install JDK/SDK/Gradle locally, you can download prebuilt `app-airdrop-debug.apk` and `app-proximity-debug.apk` directly from the latest green run in this repo's **Actions → CI → Artifacts** tab on GitHub.
 
 ### Files in `patches/surya/`
 
@@ -64,20 +68,43 @@ An Android monorepo for native interoperability between **POCO X3 NFC (`surya` /
 | `repack_boot_v2.py` | Byte-exact Boot Image v2 kernel swapper preserving your stock ramdisk, Magisk, and DTB |
 | `airdrop_run.sh` | Safe CLI runner on the phone (`Ctrl-C` cleanly restores stock Wi-Fi) |
 
-### Step 1 — Back up your stock `config.gz` and `boot.img`
+### Step 1 — Clone this repo & the `surya` kernel source
+
+Create a clean working directory for the kernel build and clone the repositories:
 
 ```bash
 export SURYA_WORKDIR="$HOME/surya-awdl-work"
 mkdir -p "$SURYA_WORKDIR/stock" "$SURYA_WORKDIR/out"
 
+# 1. Clone android2apple
+git clone https://github.com/TysikGG/android2apple.git
+cd android2apple
+
+# 2. Clone the clean surya kernel source tree (shallow clone saves time & disk)
+git clone --depth 1 --branch lineage-22.2 \
+  https://github.com/LineageOS/android_kernel_xiaomi_surya.git \
+  "$SURYA_WORKDIR/kernel-surya"
+```
+
+*(Reference note: our `qcacld-3.0` A-MSDU aggregation port originates from [`Th0rgal/qualcomm-airdrop`](https://github.com/Th0rgal/qualcomm-airdrop).)*
+
+### Step 2 — Back up your own stock `config.gz` and `boot.img`
+
+Connect your rooted **POCO X3 NFC** with USB debugging enabled and accept the authorization prompt on the phone, then run:
+
+```bash
 # Confirm device codename BEFORE doing anything else
 adb shell getprop ro.product.device
-# MUST print: surya
+# MUST print: surya  (if not, STOP!)
+
+# Verify root access works
+adb shell 'su -c id'
+# MUST print: uid=0(root)
 
 # Dump running kernel config
 adb shell 'su -c "cat /proc/config.gz"' > "$SURYA_WORKDIR/stock/config.gz"
 
-# Back up your active boot partition
+# Find and back up your active boot partition
 BOOT_DEV=$(adb shell 'su -c "readlink -f /dev/block/by-name/boot$(getprop ro.boot.slot_suffix)"' | tr -d '\r')
 echo "Boot partition: $BOOT_DEV"
 adb shell "su -c 'cat $BOOT_DEV'" > "$SURYA_WORKDIR/stock/stock_boot.img"
@@ -86,25 +113,29 @@ ls -lh "$SURYA_WORKDIR/stock/stock_boot.img" "$SURYA_WORKDIR/stock/config.gz"
 
 Keep a second copy of `stock_boot.img` somewhere safe.
 
-### Step 2 — Verify `stock_boot.img` layout
+### Step 3 — Verify `stock_boot.img` layout
 
 ```bash
 python3 patches/surya/repack_boot_v2.py --verify "$SURYA_WORKDIR/stock/stock_boot.img"
 ```
 
-Confirm the output shows `hdr_match_except_id=True` and `exact_match=True`. If it reports an unsupported `header_version` or `page_size`, stop.
+Confirm the output prints:
+- `hdr_match_except_id=True`
+- `exact_match=True`
 
-### Step 3 — Build the patched `Image.gz` in Docker
+If it reports an unsupported `header_version` or `page_size`, **stop here** and do not attempt to repack.
 
-Place your clean OEM `surya` kernel git repo at `$SURYA_WORKDIR/kernel-surya`, then run:
+### Step 4 — Build the patched `Image.gz` in Docker
+
+Make sure Docker is running, then execute from the `android2apple` directory:
 
 ```bash
 ./patches/surya/build_surya_kernel.sh
 ```
 
-This builds `surya-kbuild:24.04` (if missing), seeds `kernel-surya` into a case-sensitive Docker volume (`surya-ksrc`), applies `surya-awdl-edits.patch` + the 3 headers, imports your `stock/config.gz`, and outputs `$SURYA_WORKDIR/out/Image.gz`.
+The script automatically builds the `surya-kbuild:24.04` Docker image (if missing), seeds `$SURYA_WORKDIR/kernel-surya` into a case-sensitive Docker volume (`surya-ksrc`), applies `surya-awdl-edits.patch` and the 3 headers from `patches/surya/headers/`, imports your `stock/config.gz`, and writes `$SURYA_WORKDIR/out/Image.gz`.
 
-### Step 4 — Repack the RAM-bootable image
+### Step 5 — Repack the RAM-bootable image
 
 ```bash
 python3 patches/surya/repack_boot_v2.py \
@@ -113,37 +144,60 @@ python3 patches/surya/repack_boot_v2.py \
   "$SURYA_WORKDIR/out/boot_awdl_test.img"
 ```
 
-This preserves your stock **ramdisk (including Magisk)**, **recovery DTBO**, and **DTB**.
+This keeps your stock **ramdisk (including Magisk)**, **recovery DTBO**, and **DTB** completely intact.
 
-### Step 5 — Boot strictly in RAM (`fastboot boot`)
+### Step 6 — Boot strictly in RAM (`fastboot boot`)
 
 ```bash
 adb reboot bootloader
+# Wait until fastboot detects the phone:
+fastboot devices
+
+# RAM-ONLY boot (NEVER use 'fastboot flash boot'!)
 fastboot boot "$SURYA_WORKDIR/out/boot_awdl_test.img"
 ```
 
-Wait ~30–60 seconds, then verify:
+Wait ~30–60 seconds for Android to finish booting, then verify:
 
 ```bash
 adb shell 'su -c "cat /sys/module/wlan/parameters/awdl_status"'
 # Expected: enabled=0 ndi_vdev=-1 freq=2437 mac=... tx_acc=0 ...
+
 adb shell getenforce
 # Expected: Enforcing
 ```
 
-If boot fails for any reason, hold **Power for ~10 seconds** to reboot straight back into your untouched stock kernel.
+If anything goes wrong or the phone hangs during boot, **hold the Power button for ~10 seconds** — it reboots straight back into your untouched stock kernel.
 
-### Step 6 — Install `owly` and the APKs
+### Step 7 — Build & push `owly` to `/data/local/tmp/owly`
 
-1. Push your compiled ARM64 `owly` binary to `/data/local/tmp/owly` and run `adb shell 'su -c "chmod 755 /data/local/tmp/owly"'`.
-2. Build or download the APKs and install:
+Clone [`t4t5/omdrop-owl`](https://github.com/t4t5/omdrop-owl) and build a static ARM64 (`aarch64`) binary for Android/Linux, then push it to the phone:
+
+```bash
+git clone --depth 1 https://github.com/t4t5/omdrop-owl.git "$SURYA_WORKDIR/omdrop-owl"
+# Build owly for aarch64 (see t4t5/omdrop-owl README for Android/musl build notes),
+# then push the resulting binary to the phone:
+adb push /path/to/owly-aarch64 /data/local/tmp/owly
+adb shell 'su -c "chmod 755 /data/local/tmp/owly && /data/local/tmp/owly --help | head -n 5"'
+```
+
+### Step 8 — Install the APKs & grant permissions
+
+1. Either grab the prebuilt APKs from **GitHub Actions → CI → Artifacts**, or build them locally (see [Build & Test](#build--test)).
+2. Install both apps:
    ```bash
    adb install -r app-airdrop/build/outputs/apk/debug/app-airdrop-debug.apk
    adb install -r app-proximity/build/outputs/apk/debug/app-proximity-debug.apk
    ```
-3. Grant **Magisk root** and **Bluetooth / Notifications / Files** permissions when prompted.
+3. Open **AirDrop** (`com.poco.airdrop`) and grant:
+   - **Magisk superuser (root)** permission
+   - **Nearby devices / Bluetooth** permission
+   - **Notifications** permission (for the BLE wake-up foreground service)
+   - **All files access** (for instant thumbnails and opening received files in `Download/AirDrop`)
+4. Make sure **Bluetooth** is turned ON on both your phone and the target Apple device (with AirDrop set to **Everyone for 10 Minutes**).
+5. Tap **Запустить AirDrop** (Start AirDrop) and send/receive files!
 
-### Step 7 — Optional CLI runner (without the app UI)
+### Step 9 — Optional CLI runner (without the app UI)
 
 ```bash
 adb push patches/surya/airdrop_run.sh /data/local/tmp/airdrop_run.sh
@@ -152,14 +206,15 @@ adb shell 'su -c "chmod 755 /data/local/tmp/airdrop_run.sh && /data/local/tmp/ai
 
 Pressing `Ctrl-C` stops `owly`, sets `awdl_enable=0`, resets `con_mode=0`, and restores stock Wi-Fi.
 
-### Recovery & Uninstall
+### Troubleshooting & Recovery
 
-- **Revert the kernel immediately:** reboot normally (nothing was flashed to `/boot`).
-- **Restore Wi-Fi manually after a killed session:**
+- **Phone didn't boot after `fastboot boot`:** hold **Power for ~10 seconds**. Nothing was flashed to `/boot`, so it returns to your stock kernel immediately.
+- **App says `awdl_status` not found:** you rebooted back into the stock kernel. Repeat Step 6 (`fastboot boot`).
+- **Wi-Fi stays off after a crashed/killed session:**
   ```bash
   adb shell 'su -c "killall owly 2>/dev/null; echo 0 > /sys/module/wlan/parameters/awdl_enable; ip link set wlan0 down; echo 0 > /sys/module/wlan/parameters/con_mode; svc wifi enable"'
   ```
-- **Clean up on-device files:**
+- **Clean up on-device files completely:**
   ```bash
   adb shell 'su -c "rm -rf /data/local/tmp/owly /data/local/tmp/awdl /data/local/tmp/airdrop_run.sh /data/local/tmp/hci_probe"'
   ```
